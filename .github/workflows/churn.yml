@@ -1,0 +1,64 @@
+name: Churn API CI and delivery
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: churn-docker
+    env:
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: churn-docker/requirements*.txt
+      - name: Install API and test dependencies
+        run: python -m pip install -r requirements.txt -r requirements-test.txt
+      - name: Select exported model or generate temporary test model
+        id: model
+        run: |
+          python prepare_ci.py
+          cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test predictions, validation and thresholds
+        run: python -m pytest -q tests
+      - name: Build image
+        run: |
+          docker build --target runtime -t "churn-api:$GITHUB_SHA" .
+          docker build -t churn-api:test-bundled .
+      - name: Check running container with a threshold override
+        run: |
+          export CHURN_THRESHOLD=0.40
+          docker run -d --name churn-test -p 127.0.0.1:8001:8000 -e CHURN_THRESHOLD -v "$PWD/model:/app/model:ro" "churn-api:$GITHUB_SHA"
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors --max-time 5 http://127.0.0.1:8001/health
+          python verify.py
+      - name: Show logs and remove test container
+        if: always()
+        run: |
+          docker logs churn-test || true
+          docker rm -f churn-test || true
+      - name: Save model-free runtime for delivery
+        if: github.event_name == 'push'
+        run: docker save "churn-api:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/churn-api.tar.gz"
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push'
+        with:
+          name: churn-api-${{ github.sha }}
+          path: ${{ runner.temp }}/churn-api.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
