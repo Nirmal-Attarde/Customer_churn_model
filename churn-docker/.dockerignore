@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!server.py
+!requirements.txt
+!model/
+model/*
+!model/config.json
+!model/churn.ubj
